@@ -47,10 +47,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.cet6vocabulary.data.model.Word
+import com.example.cet6vocabulary.data.model.dayIndexAt
+import com.example.cet6vocabulary.data.model.shortDateLabel
 import com.example.cet6vocabulary.data.repository.LearningRecordRepository
 import com.example.cet6vocabulary.data.repository.WordRepository
 import com.example.cet6vocabulary.presentation.model.ReviewWord
 import com.example.cet6vocabulary.presentation.model.masteryLabel
+import com.example.cet6vocabulary.presentation.model.nextScheduledReviewAt
 import com.example.cet6vocabulary.presentation.model.selectReviewWords
 import com.example.cet6vocabulary.ui.components.CET6EmptyState
 import com.example.cet6vocabulary.ui.components.CET6ErrorState
@@ -80,7 +83,11 @@ private val ReviewQueueSaver = listSaver<SnapshotStateList<Int>, Int>(
 private sealed interface ReviewUiState {
     data object Loading : ReviewUiState
     data object Error : ReviewUiState
-    data class Success(val items: List<ReviewWord>) : ReviewUiState
+    data class Success(
+        val items: List<ReviewWord>,
+        val nextDueAt: Long?,
+        val practisedCount: Int
+    ) : ReviewUiState
 }
 
 @Composable
@@ -103,8 +110,14 @@ fun ReviewScreen(
     LaunchedEffect(reloadKey) {
         state = try {
             val allWords = words.getAllWords()
+            val allRecords = records.getAllRecords()
+            val now = System.currentTimeMillis()
             wordById = allWords.associateBy(Word::id)
-            ReviewUiState.Success(selectReviewWords(allWords, records.getAllRecords()))
+            ReviewUiState.Success(
+                items = selectReviewWords(allWords, allRecords, now),
+                nextDueAt = nextScheduledReviewAt(allRecords, now),
+                practisedCount = allRecords.count { it.spellCount > 0 }
+            )
         } catch (_: Exception) {
             ReviewUiState.Error
         }
@@ -118,7 +131,11 @@ fun ReviewScreen(
     fun startQuiz() {
         scope.launch {
             val fresh = runCatching {
-                selectReviewWords(words.getAllWords(), records.getAllRecords())
+                selectReviewWords(
+                    words.getAllWords(),
+                    records.getAllRecords(),
+                    System.currentTimeMillis()
+                )
             }.getOrElse { emptyList() }
             queue.clear()
             queue.addAll(fresh.map { it.word.id })
@@ -204,6 +221,8 @@ fun ReviewScreen(
             }
             current is ReviewUiState.Success -> ReviewListContent(
                 reviewItems = current.items,
+                nextDueAt = current.nextDueAt,
+                practisedCount = current.practisedCount,
                 onBack = onBack,
                 onStart = ::startQuiz,
                 modifier = Modifier.fillMaxSize().padding(padding)
@@ -215,6 +234,8 @@ fun ReviewScreen(
 @Composable
 private fun ReviewListContent(
     reviewItems: List<ReviewWord>,
+    nextDueAt: Long?,
+    practisedCount: Int,
     onBack: () -> Unit,
     onStart: () -> Unit,
     modifier: Modifier = Modifier
@@ -227,7 +248,7 @@ private fun ReviewListContent(
         item(key = "header") {
             ReviewHeader(
                 title = "待复习",
-                subtitle = "练习过但还没掌握的词",
+                subtitle = "按记忆曲线到期才出现",
                 onBack = onBack
             )
         }
@@ -243,12 +264,12 @@ private fun ReviewListContent(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        "个单词等待复习",
+                        "个单词今天到期",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "答错的词会自动进来。在这里答对一次，掌握度升到 2 级，就会自动离开列表。",
+                        "答对后按 1 / 3 / 7 / 15 / 30 天逐步拉开间隔，到期才回到这里；答错则立即到期。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -265,9 +286,21 @@ private fun ReviewListContent(
         }
         if (reviewItems.isEmpty()) {
             item(key = "empty") {
+                val emptyTitle = when {
+                    practisedCount == 0 -> "还没有练习过的单词"
+                    nextDueAt != null -> "今天没有到期的单词"
+                    else -> "暂无待复习单词"
+                }
+                val emptyBody = when {
+                    practisedCount == 0 ->
+                        "在背诵或拼写里练一次，就会按记忆曲线安排下一次复习。"
+                    nextDueAt != null ->
+                        "下次复习：${shortDateLabel(dayIndexAt(nextDueAt))}。答对的词间隔会从 1 天逐步拉长到 120 天。"
+                    else -> "所有练习过的词都已安排好下一次复习。"
+                }
                 CET6EmptyState(
-                    "暂无待复习单词",
-                    "在背诵或拼写中答错的词会自动出现在这里。",
+                    emptyTitle,
+                    emptyBody,
                     icon = LucideSpellingIcons.RotateCcw
                 )
             }
@@ -490,7 +523,7 @@ private fun ReviewCompletionContent(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    "答对的词掌握度升到 2 级，已离开待复习列表；答错的词会继续留在列表里。",
+                    "答对的词已按 1 / 3 / 7 / 15 / 30 天排好下一次复习；答错的词仍留在待复习里。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

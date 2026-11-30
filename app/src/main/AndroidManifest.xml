@@ -1,6 +1,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The AI assistant is the only feature that talks to the network. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 每日学习提醒（可选，用户在设置里打开）。Android 13+ 还需要运行时授权。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Android 11+ package visibility: without this, a user-installed TTS engine such as
+         eSpeak is invisible to TextToSpeech and initialization fails with ERROR. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:theme="@style/Theme.CET6Vocabulary"
@@ -15,5 +26,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".notification.StudyReminderReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".notification.StudyReminderBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

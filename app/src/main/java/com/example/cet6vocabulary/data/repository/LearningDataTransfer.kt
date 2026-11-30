@@ -1,8 +1,12 @@
 package com.example.cet6vocabulary.data.repository
 
+import com.example.cet6vocabulary.data.local.dao.AiWordDao
+import com.example.cet6vocabulary.data.local.dao.DailyActivityDao
 import com.example.cet6vocabulary.data.local.dao.LearningRecordDao
 import com.example.cet6vocabulary.data.local.dao.StudyProgressDao
 import com.example.cet6vocabulary.data.local.dao.WordBookDao
+import com.example.cet6vocabulary.data.local.entity.AiWordEntity
+import com.example.cet6vocabulary.data.local.entity.DailyActivityEntity
 import com.example.cet6vocabulary.data.local.entity.LearningRecordEntity
 import com.example.cet6vocabulary.data.local.entity.StudyProgressEntity
 import com.example.cet6vocabulary.data.local.entity.WordBookEntity
@@ -17,10 +21,13 @@ import org.json.JSONObject
 data class LearningDataSnapshot(
     val records: List<LearningRecordEntity>,
     val wordBook: List<WordBookEntity>,
-    val studyProgress: List<StudyProgressEntity>
+    val studyProgress: List<StudyProgressEntity>,
+    val dailyActivity: List<DailyActivityEntity> = emptyList(),
+    val aiWords: List<AiWordEntity> = emptyList()
 ) {
     val isEmpty: Boolean
-        get() = records.isEmpty() && wordBook.isEmpty() && studyProgress.isEmpty()
+        get() = records.isEmpty() && wordBook.isEmpty() &&
+            studyProgress.isEmpty() && dailyActivity.isEmpty() && aiWords.isEmpty()
 }
 
 class LearningDataFormatException(message: String) : Exception(message)
@@ -31,7 +38,9 @@ class LearningDataFormatException(message: String) : Exception(message)
  */
 object LearningDataJson {
     const val FORMAT = "cet6-learning"
-    const val VERSION = 1
+
+    // v2 增加每日学习痕迹；v3 增加 AI 生词本。旧文件仍可导入，缺的数组按空处理。
+    const val VERSION = 3
 
     private const val KEY_FORMAT = "format"
     private const val KEY_VERSION = "version"
@@ -39,6 +48,8 @@ object LearningDataJson {
     private const val KEY_RECORDS = "records"
     private const val KEY_WORD_BOOK = "wordBook"
     private const val KEY_PROGRESS = "studyProgress"
+    private const val KEY_DAILY_ACTIVITY = "dailyActivity"
+    private const val KEY_AI_WORDS = "aiWords"
 
     fun encode(snapshot: LearningDataSnapshot, exportedAt: Long): String {
         val root = JSONObject()
@@ -73,6 +84,31 @@ object LearningDataJson {
                     put("currentIndex", entry.currentIndex)
                     putNullable("randomOrder", entry.randomOrder)
                     put("updatedTime", entry.updatedTime)
+                })
+            }
+        })
+        root.put(KEY_DAILY_ACTIVITY, JSONArray().apply {
+            snapshot.dailyActivity.forEach { entry ->
+                put(JSONObject().apply {
+                    put("dayIndex", entry.dayIndex)
+                    put("wordId", entry.wordId)
+                    put("viewCount", entry.viewCount)
+                    put("spellCount", entry.spellCount)
+                    put("correctCount", entry.correctCount)
+                    put("wrongCount", entry.wrongCount)
+                })
+            }
+        })
+        root.put(KEY_AI_WORDS, JSONArray().apply {
+            snapshot.aiWords.forEach { entry ->
+                put(JSONObject().apply {
+                    put("word", entry.word)
+                    put("phonetic", entry.phonetic)
+                    put("partOfSpeech", entry.partOfSpeech)
+                    put("meanings", entry.meanings)
+                    put("examples", entry.examples)
+                    put("collocations", entry.collocations)
+                    put("addedTime", entry.addedTime)
                 })
             }
         })
@@ -124,7 +160,38 @@ object LearningDataJson {
             )
         }
 
-        return LearningDataSnapshot(records, wordBook, progress)
+        // v1 没有这个数组；v2 起才导出。缺失或为空都按“没有打卡数据”处理。
+        val dailyActivity = root.optJSONArray(KEY_DAILY_ACTIVITY).mapObjects { item ->
+            val dayIndex = item.requireInt("dayIndex")
+            if (dayIndex < 0) throw LearningDataFormatException("打卡记录里的 dayIndex 无效")
+            val wordId = item.requireInt("wordId")
+            if (wordId <= 0) throw LearningDataFormatException("打卡记录里的 wordId 无效")
+            DailyActivityEntity(
+                dayIndex = dayIndex,
+                wordId = wordId,
+                viewCount = item.requireInt("viewCount"),
+                spellCount = item.requireInt("spellCount"),
+                correctCount = item.requireInt("correctCount"),
+                wrongCount = item.requireInt("wrongCount")
+            )
+        }
+
+        // v1/v2 没有这个数组；v3 起才导出。缺失或为空都按“没有 AI 生词”处理。
+        val aiWords = root.optJSONArray(KEY_AI_WORDS).mapObjects { item ->
+            val word = item.optString("word").trim()
+            if (word.isEmpty()) throw LearningDataFormatException("AI 生词缺少单词")
+            AiWordEntity(
+                word = word,
+                phonetic = item.optString("phonetic"),
+                partOfSpeech = item.optString("partOfSpeech"),
+                meanings = item.optString("meanings"),
+                examples = item.optString("examples"),
+                collocations = item.optString("collocations"),
+                addedTime = item.requireLong("addedTime")
+            )
+        }
+
+        return LearningDataSnapshot(records, wordBook, progress, dailyActivity, aiWords)
     }
 }
 
@@ -135,7 +202,9 @@ object LearningDataJson {
 class LearningDataRepository(
     private val records: LearningRecordDao,
     private val wordBook: WordBookDao,
-    private val progress: StudyProgressDao
+    private val progress: StudyProgressDao,
+    private val dailyActivity: DailyActivityDao,
+    private val aiWords: AiWordDao
 ) {
     private val writeMutex = Mutex()
 
@@ -144,7 +213,9 @@ class LearningDataRepository(
             LearningDataSnapshot(
                 records = records.getAll(),
                 wordBook = wordBook.getAll(),
-                studyProgress = progress.getAll()
+                studyProgress = progress.getAll(),
+                dailyActivity = dailyActivity.getAll(),
+                aiWords = aiWords.getAll()
             ),
             exportedAt
         )
@@ -156,6 +227,8 @@ class LearningDataRepository(
             snapshot.records.forEach { records.insert(it) }
             snapshot.wordBook.forEach { wordBook.insert(it) }
             snapshot.studyProgress.forEach { progress.insertOrReplace(it) }
+            snapshot.dailyActivity.forEach { dailyActivity.insert(it) }
+            snapshot.aiWords.forEach { aiWords.insert(it) }
         }
     }
 
@@ -167,6 +240,8 @@ class LearningDataRepository(
         records.deleteAll()
         wordBook.deleteAll()
         progress.deleteAll()
+        dailyActivity.deleteAll()
+        aiWords.deleteAll()
     }
 }
 

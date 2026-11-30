@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -38,9 +39,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.cet6vocabulary.data.repository.AiWordBookRepository
+import com.example.cet6vocabulary.data.repository.DailyActivityRepository
 import com.example.cet6vocabulary.data.repository.LearningRecordRepository
 import com.example.cet6vocabulary.data.repository.WordBookRepository
 import com.example.cet6vocabulary.data.repository.WordRepository
+import com.example.cet6vocabulary.data.settings.AppSettings
+import com.example.cet6vocabulary.presentation.model.DailyStudySummary
 import com.example.cet6vocabulary.presentation.model.LearningStatistics
 import com.example.cet6vocabulary.presentation.model.calculateLearningStatistics
 import com.example.cet6vocabulary.ui.components.CET6ErrorState
@@ -75,6 +80,9 @@ fun HomeScreen(
     words: WordRepository,
     records: LearningRecordRepository,
     wordBook: WordBookRepository,
+    aiWordBook: AiWordBookRepository,
+    dailyActivity: DailyActivityRepository,
+    settings: AppSettings,
     refreshKey: Int = 0,
     onOpenStudy: () -> Unit,
     onOpenSpelling: () -> Unit,
@@ -82,6 +90,7 @@ fun HomeScreen(
     onOpenAi: () -> Unit
 ) {
     var state by remember { mutableStateOf<HomeUiState>(HomeUiState.Loading) }
+    var todaySummary by remember { mutableStateOf<DailyStudySummary?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
 
     LaunchedEffect(refreshKey, reloadKey) {
@@ -92,10 +101,12 @@ fun HomeScreen(
                 vocabulary.mapTo(mutableSetOf()) { it.id },
                 records.getAllRecords()
             )
-            HomeUiState.Success(statistics, wordBook.getWordBookCount())
+            HomeUiState.Success(statistics, wordBook.getWordBookCount() + aiWordBook.getCount())
         } catch (_: Exception) {
             HomeUiState.Error
         }
+        // 打卡统计单独加载：它失败时只隐藏卡片，不该把整页打成错误态。
+        todaySummary = runCatching { dailyActivity.getSummary(settings.dailyGoal) }.getOrNull()
     }
 
     when (val current = state) {
@@ -107,6 +118,7 @@ fun HomeScreen(
         )
         is HomeUiState.Success -> HomeContent(
             statistics = current.statistics,
+            todaySummary = todaySummary,
             wordBookCount = current.wordBookCount,
             onOpenStudy = onOpenStudy,
             onOpenSpelling = onOpenSpelling,
@@ -119,6 +131,7 @@ fun HomeScreen(
 @Composable
 private fun HomeContent(
     statistics: LearningStatistics,
+    todaySummary: DailyStudySummary?,
     wordBookCount: Int,
     onOpenStudy: () -> Unit,
     onOpenSpelling: () -> Unit,
@@ -143,6 +156,11 @@ private fun HomeContent(
             // The hero carries the page's one deliberate entrance; everything else arrives with the page.
             AnimatedEnterBox(modifier = Modifier.fillMaxWidth()) {
                 HomeProgressHero(statistics)
+            }
+            todaySummary?.let { summary ->
+                AnimatedEnterBox(modifier = Modifier.fillMaxWidth()) {
+                    HomeTodayCard(summary)
+                }
             }
             HomeQuickActions(onOpenStudy = onOpenStudy, onOpenSpelling = onOpenSpelling)
             Column(verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space12)) {
@@ -229,6 +247,62 @@ private fun HomeProgressHero(statistics: LearningStatistics) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeTodayCard(summary: DailyStudySummary) {
+    MaoDanOutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(MaoDanDimens.space20),
+            verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space12)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    HomeIconBadge(Icons.Default.Today)
+                    Spacer(Modifier.width(MaoDanDimens.space12))
+                    Text(
+                        "今日学习",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    if (summary.streakDays > 0) "连续 ${summary.streakDays} 天" else "从今天开始",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    summary.todayStudied.toString(),
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    " / ${summary.goal} 词",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = MaoDanDimens.space4)
+                )
+            }
+            MaoDanProgressBar(progress = summary.progress)
+            Text(
+                if (summary.goalReached) {
+                    "今日目标已完成 · 练习 ${summary.todayPractised} 词"
+                } else {
+                    "还差 ${summary.remaining} 词 · 已练习 ${summary.todayPractised} 词"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -471,6 +545,13 @@ private fun HomePreview() {
                 wordIds = (1..781).toSet(),
                 records = emptyList()
             ).copy(learnedWords = 3, unlearnedWords = 778),
+            todaySummary = DailyStudySummary(
+                goal = 20,
+                todayStudied = 12,
+                todayPractised = 7,
+                streakDays = 4,
+                recentDays = emptyList()
+            ),
             wordBookCount = 5,
             onOpenStudy = {},
             onOpenSpelling = {},

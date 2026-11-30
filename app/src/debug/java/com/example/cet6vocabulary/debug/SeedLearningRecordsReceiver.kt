@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.example.cet6vocabulary.data.local.database.AppDatabase
+import com.example.cet6vocabulary.data.repository.DailyActivityRepository
 import com.example.cet6vocabulary.data.repository.LearningRecordRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,8 +24,10 @@ class SeedLearningRecordsReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val database = AppDatabase.getInstance(context.applicationContext)
                 val records = LearningRecordRepository(
-                    AppDatabase.getInstance(context.applicationContext).learningRecordDao()
+                    database.learningRecordDao(),
+                    DailyActivityRepository(database.dailyActivityDao())
                 )
                 (1..count).forEach { records.recordCorrect(it) }
                 Log.i("CET6_SEED", "seeded $count learning records")

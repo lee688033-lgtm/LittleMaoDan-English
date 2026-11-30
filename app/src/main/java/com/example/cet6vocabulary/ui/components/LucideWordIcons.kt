@@ -60,4 +60,26 @@ object LucideWordIcons {
             lineTo(16.65f, 16.65f)
         }
     ))
+
+    /** Lucide volume-2: speaker cone with two sound waves. */
+    val Volume2: ImageVector = lucideWordVector("LucideVolume2", listOf(
+        {
+            moveTo(11f, 5f)
+            lineTo(6f, 9f)
+            horizontalLineTo(2f)
+            verticalLineTo(15f)
+            horizontalLineTo(6f)
+            lineTo(11f, 19f)
+            verticalLineTo(5f)
+            close()
+        },
+        {
+            moveTo(15.54f, 8.46f)
+            arcTo(5f, 5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 15.54f, 15.53f)
+        },
+        {
+            moveTo(19.07f, 4.93f)
+            arcTo(10f, 10f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19.07f, 19.07f)
+        }
+    ))
 }

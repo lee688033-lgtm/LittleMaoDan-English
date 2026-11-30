@@ -13,5 +13,13 @@
                 <action android:name="com.example.cet6vocabulary.SEED_RECORDS" />
             </intent-filter>
         </receiver>
+
+        <!-- Debug-only: exported so `am broadcast` can exercise the reminder path without
+             waiting for the alarm. Release keeps exported="false". -->
+        <receiver
+            android:name=".notification.StudyReminderReceiver"
+            android:exported="true"
+            tools:replace="android:exported"
+            tools:ignore="ExportedReceiver" />
     </application>
 </manifest>

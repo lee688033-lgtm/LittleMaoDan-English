@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import com.example.cet6vocabulary.data.ai.AiAssistant
 import com.example.cet6vocabulary.data.ai.AiSettings
 import com.example.cet6vocabulary.data.local.database.AppDatabase
+import com.example.cet6vocabulary.data.repository.AiWordBookRepository
+import com.example.cet6vocabulary.data.repository.DailyActivityRepository
 import com.example.cet6vocabulary.data.repository.LearningDataRepository
 import com.example.cet6vocabulary.data.repository.LearningRecordRepository
 import com.example.cet6vocabulary.data.repository.ExamRepository
@@ -32,6 +34,7 @@ import com.example.cet6vocabulary.data.repository.WordBookRepository
 import com.example.cet6vocabulary.data.repository.WordRepository
 import com.example.cet6vocabulary.data.settings.AppSettings
 import com.example.cet6vocabulary.data.settings.ThemeMode
+import com.example.cet6vocabulary.notification.StudyReminder
 import com.example.cet6vocabulary.presentation.screens.*
 import com.example.cet6vocabulary.ui.theme.CET6VocabularyTheme
 import com.example.cet6vocabulary.ui.components.AnimatedPageContent
@@ -44,6 +47,8 @@ import com.example.cet6vocabulary.ui.components.BrandSpellingIcon
 import com.example.cet6vocabulary.ui.components.CET6NavigationItem
 import com.example.cet6vocabulary.ui.components.MaoDanAuroraBackground
 import com.example.cet6vocabulary.ui.components.MaoDanParticleBackground
+import com.example.cet6vocabulary.ui.components.LocalWordSpeaker
+import com.example.cet6vocabulary.ui.components.WordSpeaker
 
 data class NavItem(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -93,6 +98,11 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb())
         )
+        // 强制停止会清掉 AlarmManager 里的闹钟；每次启动时按设置重新挂一次，成本可以忽略。
+        val settings = AppSettings(this)
+        if (settings.reminderEnabled) {
+            StudyReminder.schedule(this, settings.reminderHour, settings.reminderMinute)
+        }
         setContent { Cet6VocabularyApp() }
     }
 }
@@ -126,20 +136,28 @@ fun Cet6VocabularyApp() {
     var wordBookOrigin by rememberSaveable { mutableIntStateOf(4) }
     val wordRepository = remember { WordRepository(context) }
     val database = remember { AppDatabase.getInstance(context) }
-    val learningRecords = remember { LearningRecordRepository(database.learningRecordDao()) }
+    val dailyActivity = remember { DailyActivityRepository(database.dailyActivityDao()) }
+    val learningRecords = remember { LearningRecordRepository(database.learningRecordDao(), dailyActivity) }
     val studyProgress = remember { StudyProgressRepository(database.studyProgressDao()) }
     val wordBook = remember { WordBookRepository(database.wordBookDao()) }
+    val aiWordBook = remember { AiWordBookRepository(database.aiWordDao()) }
     val examRepository = remember { ExamRepository(context) }
     val learningData = remember {
         LearningDataRepository(
             records = database.learningRecordDao(),
             wordBook = database.wordBookDao(),
-            progress = database.studyProgressDao()
+            progress = database.studyProgressDao(),
+            dailyActivity = database.dailyActivityDao(),
+            aiWords = database.aiWordDao()
         )
     }
     val appSettings = remember { AppSettings(context) }
     val aiSettings = remember { AiSettings(context) }
     val aiAssistant = remember { AiAssistant(aiSettings) }
+    val wordSpeaker = remember { WordSpeaker(context) }
+    DisposableEffect(wordSpeaker) {
+        onDispose { wordSpeaker.shutdown() }
+    }
     var themeModeName by rememberSaveable { mutableStateOf(appSettings.themeMode.name) }
     val themeMode = ThemeMode.entries.firstOrNull { it.name == themeModeName } ?: ThemeMode.SYSTEM
     BackHandler(enabled = showWordBook) {
@@ -197,6 +215,7 @@ fun Cet6VocabularyApp() {
             ThemeMode.DARK -> true
         }
     ) {
+        CompositionLocalProvider(LocalWordSpeaker provides wordSpeaker) {
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
@@ -313,6 +332,8 @@ fun Cet6VocabularyApp() {
                             assistant = aiAssistant,
                             words = wordRepository,
                             records = learningRecords,
+                            wordBook = wordBook,
+                            aiWords = aiWordBook,
                             initialQuery = aiInitialQuery,
                             onOpenAiSettings = { showAi = false; showSettings = true },
                             onBack = { showAi = false; myRefreshKey++ }
@@ -326,6 +347,7 @@ fun Cet6VocabularyApp() {
                             learningData = learningData,
                             aiSettings = aiSettings,
                             assistant = aiAssistant,
+                            appSettings = appSettings,
                             onBack = { showSettings = false; myRefreshKey++ }
                         )
                         showReview -> ReviewScreen(
@@ -333,21 +355,22 @@ fun Cet6VocabularyApp() {
                             records = learningRecords,
                             onBack = { showReview = false; myRefreshKey++ }
                         )
-                        showWordBook -> WordBookScreen(wordRepository, wordBook, onStartStudy = { showWordBook = false; selected = 2; studyWordBook = true }, onBack = { showWordBook = false; selected = wordBookOrigin; studyWordBook = false; myRefreshKey++ })
-                        selected == 0 -> HomeScreen(wordRepository, learningRecords, wordBook, refreshKey = myRefreshKey, onOpenStudy = { selected = 2; studyWordBook = false }, onOpenSpelling = { selected = 3; studyWordBook = false }, onOpenWordBook = { wordBookOrigin = 0; showWordBook = true }, onOpenAi = { aiInitialQuery = ""; showAi = true })
+                        showWordBook -> WordBookScreen(wordRepository, wordBook, aiWordBook, onStartStudy = { showWordBook = false; selected = 2; studyWordBook = true }, onBack = { showWordBook = false; selected = wordBookOrigin; studyWordBook = false; myRefreshKey++ })
+                        selected == 0 -> HomeScreen(wordRepository, learningRecords, wordBook, aiWordBook, dailyActivity, appSettings, refreshKey = myRefreshKey, onOpenStudy = { selected = 2; studyWordBook = false }, onOpenSpelling = { selected = 3; studyWordBook = false }, onOpenWordBook = { wordBookOrigin = 0; showWordBook = true }, onOpenAi = { aiInitialQuery = ""; showAi = true })
                         selected == 1 -> WordScreen(
                             wordRepository,
                             wordBook,
                             learningRecords,
                             onOpenAi = { keyword -> aiInitialQuery = keyword; showAi = true }
                         )
-                        selected == 2 -> StudyScreen(wordRepository, wordBook, studyProgress, studyWordBook)
+                        selected == 2 -> StudyScreen(wordRepository, wordBook, studyProgress, learningRecords, dailyActivity, studyWordBook)
                         selected == 3 -> SpellingScreen(wordRepository, learningRecords, studyProgress)
-                        selected == 4 -> MyScreen(wordRepository, learningRecords, wordBook, onOpenWordBook = { wordBookOrigin = 4; showWordBook = true }, onOpenReview = { showReview = true }, onOpenAi = { aiInitialQuery = ""; showAi = true }, onOpenSettings = { showSettings = true }, refreshKey = myRefreshKey)
+                        selected == 4 -> MyScreen(wordRepository, learningRecords, wordBook, aiWordBook, dailyActivity, appSettings, onOpenWordBook = { wordBookOrigin = 4; showWordBook = true }, onOpenReview = { showReview = true }, onOpenAi = { aiInitialQuery = ""; showAi = true }, onOpenSettings = { showSettings = true }, refreshKey = myRefreshKey)
                         else -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text(items[selected].label, style = MaterialTheme.typography.headlineMedium); Spacer(Modifier.height(12.dp)); Text("功能将在后续阶段逐步加入") }
                     }
                 }
             }
+        }
         }
     }
 }

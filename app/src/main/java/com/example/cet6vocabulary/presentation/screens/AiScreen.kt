@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,7 +64,9 @@ import com.example.cet6vocabulary.data.ai.AiAssistant
 import com.example.cet6vocabulary.data.ai.AiWordExample
 import com.example.cet6vocabulary.data.ai.AiWordInfo
 import com.example.cet6vocabulary.data.ai.findWordRanges
+import com.example.cet6vocabulary.data.repository.AiWordBookRepository
 import com.example.cet6vocabulary.data.repository.LearningRecordRepository
+import com.example.cet6vocabulary.data.repository.WordBookRepository
 import com.example.cet6vocabulary.data.repository.WordRepository
 import com.example.cet6vocabulary.presentation.model.ArticleCandidate
 import com.example.cet6vocabulary.presentation.model.MAX_ARTICLE_WORDS
@@ -77,6 +80,7 @@ import com.example.cet6vocabulary.ui.components.MaoDanCard
 import com.example.cet6vocabulary.ui.components.MaoDanOutlinedCard
 import com.example.cet6vocabulary.ui.components.MaoDanPrimaryButton
 import com.example.cet6vocabulary.ui.components.MaoDanTextButton
+import com.example.cet6vocabulary.ui.components.WordSpeakerButton
 import com.example.cet6vocabulary.ui.theme.MaoDanDimens
 import com.example.cet6vocabulary.ui.theme.MaoDanShapes
 import kotlinx.coroutines.launch
@@ -150,6 +154,8 @@ fun AiScreen(
     assistant: AiAssistant,
     words: WordRepository,
     records: LearningRecordRepository,
+    wordBook: WordBookRepository,
+    aiWords: AiWordBookRepository,
     initialQuery: String = "",
     onOpenAiSettings: () -> Unit,
     onBack: () -> Unit
@@ -165,6 +171,11 @@ fun AiScreen(
     var lookupError by rememberSaveable { mutableStateOf("") }
     var lookupLoading by remember { mutableStateOf(false) }
     var localHit by rememberSaveable { mutableStateOf("") }
+    // -1 means the looked-up word is not in the bundled wordbook, so it can only be kept as an AI word.
+    var localWordId by rememberSaveable { mutableIntStateOf(-1) }
+    var savedTarget by rememberSaveable { mutableStateOf("") }
+    var saveError by rememberSaveable { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
 
     var article by rememberSaveable(stateSaver = AiArticleSaver) { mutableStateOf<AiArticle?>(null) }
     var articleError by rememberSaveable { mutableStateOf("") }
@@ -188,6 +199,13 @@ fun AiScreen(
         }
     }
 
+    /** Tells the button whether the word is already kept, so a second save cannot pile up copies. */
+    suspend fun existingShelf(wordId: Int, word: String): String = when {
+        wordId > 0 && runCatching { wordBook.isInWordBook(wordId) }.getOrDefault(false) -> "wordbook"
+        runCatching { aiWords.contains(word) }.getOrDefault(false) -> "ai"
+        else -> ""
+    }
+
     fun runLookup() {
         val keyword = query.text.trim()
         if (keyword.isEmpty() || lookupLoading) return
@@ -195,16 +213,42 @@ fun AiScreen(
         lookupError = ""
         lookup = null
         localHit = ""
+        localWordId = -1
+        savedTarget = ""
+        saveError = ""
         scope.launch {
             // The bundled wordbook is checked first: it tells the learner whether the word is
             // already available offline, and it lets the model extend the app's own definition.
             val local = runCatching { words.searchWords(keyword) }.getOrNull()
                 ?.firstOrNull { it.word.equals(keyword, ignoreCase = true) }
             localHit = local?.let { "${it.partOfSpeech.trim()} ${it.meaning}".trim() }.orEmpty()
+            localWordId = local?.id ?: -1
             val result = runCatching { assistant.lookupWord(keyword, local?.meaning) }
             lookupLoading = false
-            lookup = result.getOrNull()
+            val info = result.getOrNull()
+            lookup = info
             lookupError = result.exceptionOrNull()?.message.orEmpty()
+            if (info != null) savedTarget = existingShelf(localWordId, info.word)
+        }
+    }
+
+    fun saveLookup() {
+        val info = lookup ?: return
+        if (saving || savedTarget.isNotEmpty()) return
+        saving = true
+        saveError = ""
+        scope.launch {
+            val failure = runCatching {
+                if (localWordId > 0) {
+                    wordBook.addWord(localWordId)
+                    savedTarget = "wordbook"
+                } else {
+                    if (!aiWords.save(info)) error("AI 没有返回单词拼写，无法保存")
+                    savedTarget = "ai"
+                }
+            }.exceptionOrNull()
+            saving = false
+            if (failure != null) saveError = "收藏失败：${failure.message ?: "未知错误"}"
         }
     }
 
@@ -285,7 +329,12 @@ fun AiScreen(
                     loading = lookupLoading,
                     localHit = localHit,
                     result = lookup,
-                    error = lookupError
+                    error = lookupError,
+                    inWordBook = localWordId > 0,
+                    savedTarget = savedTarget,
+                    saving = saving,
+                    saveError = saveError,
+                    onSave = { saveLookup() }
                 )
                 AiMode.ARTICLE -> ArticleSection(
                     candidates = candidates,
@@ -360,6 +409,11 @@ private fun LookupSection(
     localHit: String,
     result: AiWordInfo?,
     error: String,
+    inWordBook: Boolean,
+    savedTarget: String,
+    saving: Boolean,
+    saveError: String,
+    onSave: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space12)) {
@@ -401,9 +455,18 @@ private fun LookupSection(
         if (error.isNotBlank()) {
             Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
-        result?.let { WordInfoCard(it) }
+        result?.let {
+            WordInfoCard(
+                info = it,
+                inWordBook = inWordBook,
+                savedTarget = savedTarget,
+                saving = saving,
+                saveError = saveError,
+                onSave = onSave
+            )
+        }
         Text(
-            "AI 结果只用于参考，不会进入词库，也不计入学习统计。",
+            "AI 结果只用于参考；收进单词本后也不会计入学习统计、不会进入复习排期。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -411,7 +474,15 @@ private fun LookupSection(
 }
 
 @Composable
-private fun WordInfoCard(info: AiWordInfo, modifier: Modifier = Modifier) {
+private fun WordInfoCard(
+    info: AiWordInfo,
+    inWordBook: Boolean,
+    savedTarget: String,
+    saving: Boolean,
+    saveError: String,
+    onSave: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     MaoDanCard(Modifier.fillMaxWidth()) {
         Column(
             Modifier.fillMaxWidth().padding(MaoDanDimens.space20),
@@ -430,6 +501,10 @@ private fun WordInfoCard(info: AiWordInfo, modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                Spacer(Modifier.weight(1f))
+                if (info.word.isNotBlank()) {
+                    WordSpeakerButton(info.word)
                 }
             }
             if (info.partOfSpeech.isNotBlank()) {
@@ -478,6 +553,31 @@ private fun WordInfoCard(info: AiWordInfo, modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            HorizontalDivider()
+            MaoDanPrimaryButton(
+                text = when {
+                    savedTarget == "wordbook" -> "已在单词本中"
+                    savedTarget == "ai" -> "已在 AI 生词本中"
+                    saving -> "正在收藏…"
+                    inWordBook -> "加入单词本"
+                    else -> "收进 AI 生词本"
+                },
+                onClick = onSave,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = savedTarget.isEmpty() && !saving && info.word.isNotBlank()
+            )
+            Text(
+                if (inWordBook) {
+                    "这个词在词库里，加入单词本后可以在背诵和待复习里练到。"
+                } else {
+                    "词库里没有这个词，只能收进 AI 生词本；它不会进入背诵和复习。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (saveError.isNotBlank()) {
+                Text(saveError, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
         }
     }

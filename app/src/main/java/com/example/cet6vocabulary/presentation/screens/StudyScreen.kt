@@ -56,6 +56,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.cet6vocabulary.data.local.entity.StudyProgressEntity
 import com.example.cet6vocabulary.data.model.Word
+import com.example.cet6vocabulary.data.repository.DailyActivityRepository
+import com.example.cet6vocabulary.data.repository.LearningRecordRepository
 import com.example.cet6vocabulary.data.repository.StudyProgressRepository
 import com.example.cet6vocabulary.data.repository.WordBookRepository
 import com.example.cet6vocabulary.data.repository.WordRepository
@@ -69,6 +71,7 @@ import com.example.cet6vocabulary.ui.components.MaoDanOutlinedCard
 import com.example.cet6vocabulary.ui.components.MaoDanPrimaryButton
 import com.example.cet6vocabulary.ui.components.MaoDanSecondaryButton
 import com.example.cet6vocabulary.ui.components.MaoDanTextButton
+import com.example.cet6vocabulary.ui.components.WordSpeakerButton
 import com.example.cet6vocabulary.ui.components.rememberAnimatedProgress
 import com.example.cet6vocabulary.ui.theme.LocalReduceMotion
 import com.example.cet6vocabulary.ui.theme.MaoDanDimens
@@ -93,12 +96,15 @@ fun StudyScreen(
     repository: WordRepository,
     wordBookRepository: WordBookRepository,
     studyProgressRepository: StudyProgressRepository,
+    learningRecords: LearningRecordRepository,
+    dailyActivityRepository: DailyActivityRepository,
     wordBookMode: Boolean = false
 ) {
     var state by remember { mutableStateOf<StudyUiState>(StudyUiState.Loading) }
     var mode by remember { mutableStateOf(StudyMode.SEQUENTIAL) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var showMeaning by remember { mutableStateOf(false) }
+    var grading by remember { mutableStateOf(false) }
     var transitionDirection by remember { mutableStateOf(StudyTransitionDirection.NEXT) }
     var randomWords by remember { mutableStateOf(emptyList<Word>()) }
     var wordBookIds by remember { mutableStateOf(emptySet<Int>()) }
@@ -202,6 +208,8 @@ fun StudyScreen(
                     val isComplete = currentIndex >= activeWords.size
                     val displayIndex = currentIndex.coerceIn(0, activeWords.lastIndex)
                     val word = activeWords[displayIndex]
+                    // 翻到某个词就记一次“今天见过”，同一天重复看不会重复计数。
+                    LaunchedEffect(word.id) { dailyActivityRepository.markStudied(word.id) }
                     if (isComplete) {
                         StudyCompletionContent(
                             totalWords = activeWords.size,
@@ -249,6 +257,26 @@ fun StudyScreen(
                                 }
                             },
                             onShowMeaningChange = { showMeaning = it },
+                            onGrade = { remembered ->
+                                if (!grading) {
+                                    val gradedWord = word
+                                    val nextIndex = (currentIndex + 1).coerceAtMost(activeWords.size)
+                                    grading = true
+                                    scope.launch {
+                                        try {
+                                            if (remembered) learningRecords.recordCorrect(gradedWord.id)
+                                            else learningRecords.recordWrong(gradedWord.id)
+                                        } finally {
+                                            transitionDirection = StudyTransitionDirection.NEXT
+                                            currentIndex = nextIndex
+                                            showMeaning = false
+                                            enqueueProgressSave(nextIndex)
+                                            grading = false
+                                        }
+                                    }
+                                }
+                            },
+                            gradeEnabled = !grading,
                             onToggleWordBook = {
                                 scope.launch {
                                     if (word.id in wordBookIds) {
@@ -299,6 +327,8 @@ private fun StudyContent(
     wordBookMode: Boolean,
     onModeChange: (StudyMode) -> Unit,
     onShowMeaningChange: (Boolean) -> Unit,
+    onGrade: (Boolean) -> Unit,
+    gradeEnabled: Boolean,
     onToggleWordBook: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -329,7 +359,9 @@ private fun StudyContent(
         StudyActionColumn(
             showMeaning = showMeaning,
             isInWordBook = isInWordBook,
+            gradeEnabled = gradeEnabled,
             onShowMeaningChange = onShowMeaningChange,
+            onGrade = onGrade,
             onToggleWordBook = onToggleWordBook
         )
         StudyNavigation(
@@ -484,13 +516,19 @@ private fun StudyWordCard(
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
-                if (targetWord.phonetic.isNotBlank()) {
-                    Text(
-                        targetWord.phonetic,
-                        style = MaoDanTypography.phonetic,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaoDanDimens.space4)
+                ) {
+                    if (targetWord.phonetic.isNotBlank()) {
+                        Text(
+                            targetWord.phonetic,
+                            style = MaoDanTypography.phonetic,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    WordSpeakerButton(targetWord.word)
                 }
                 if (targetWord.partOfSpeech.isNotBlank()) {
                     Box(
@@ -563,7 +601,9 @@ private fun StudyMeaningReveal(
 private fun StudyActionColumn(
     showMeaning: Boolean,
     isInWordBook: Boolean,
+    gradeEnabled: Boolean,
     onShowMeaningChange: (Boolean) -> Unit,
+    onGrade: (Boolean) -> Unit,
     onToggleWordBook: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -576,6 +616,39 @@ private fun StudyActionColumn(
             onClick = { onShowMeaningChange(!showMeaning) },
             modifier = Modifier.fillMaxWidth()
         )
+        AnimatedVisibility(
+            visible = showMeaning,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space8)
+            ) {
+                Text(
+                    "看完答案后按实际回忆情况自评，会影响掌握度与下次复习时间。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MaoDanDimens.space12)
+                ) {
+                    MaoDanSecondaryButton(
+                        text = "还没记住",
+                        onClick = { onGrade(false) },
+                        enabled = gradeEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MaoDanPrimaryButton(
+                        text = "记住了",
+                        onClick = { onGrade(true) },
+                        enabled = gradeEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center
@@ -692,6 +765,8 @@ private fun StudyPreview() {
         transitionDirection = StudyTransitionDirection.NEXT,
         onModeChange = {},
         onShowMeaningChange = {},
+        onGrade = {},
+        gradeEnabled = true,
         onToggleWordBook = {},
         onPrevious = {},
         onNext = {},

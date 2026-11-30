@@ -37,7 +37,7 @@ android { namespace = "com.example.cet6vocabulary"; compileSdk = 35
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    defaultConfig { applicationId = "com.example.cet6vocabulary"; minSdk = 24; targetSdk = 35; versionCode = 3; versionName = "1.2.0"; testInstrumentationRunner = "com.example.cet6vocabulary.data.PersistenceInstrumentation" }
+    defaultConfig { applicationId = "com.example.cet6vocabulary"; minSdk = 24; targetSdk = 35; versionCode = 4; versionName = "1.3.0"; testInstrumentationRunner = "com.example.cet6vocabulary.data.PersistenceInstrumentation" }
     signingConfigs {
         create("release") {
             if (releaseSigningReady) {

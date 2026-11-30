@@ -60,6 +60,7 @@ import com.example.cet6vocabulary.ui.components.LucideWordIcons
 import com.example.cet6vocabulary.ui.components.MaoDanCard
 import com.example.cet6vocabulary.ui.components.MaoDanOutlinedCard
 import com.example.cet6vocabulary.ui.components.MaoDanSecondaryButton
+import com.example.cet6vocabulary.ui.components.WordSpeakerButton
 import com.example.cet6vocabulary.ui.theme.CET6VocabularyTheme
 import com.example.cet6vocabulary.ui.theme.MaoDanDimens
 import com.example.cet6vocabulary.ui.theme.MaoDanShapes
@@ -435,11 +436,15 @@ private fun WordDetailContent(
                         .padding(MaoDanDimens.space24),
                     verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space8)
                 ) {
-                    Text(
-                        word.word,
-                        style = MaoDanTypography.wordDisplay,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            word.word,
+                            style = MaoDanTypography.wordDisplay,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        WordSpeakerButton(word.word)
+                    }
                     if (word.phonetic.isNotBlank()) {
                         Text(
                             word.phonetic,
@@ -590,7 +595,7 @@ private fun WordRecordCard(
                 )
                 else -> {
                     Row(Modifier.fillMaxWidth()) {
-                        WordRecordStat("拼写", record.spellCount, Modifier.weight(1f))
+                        WordRecordStat("练习", record.spellCount, Modifier.weight(1f))
                         WordRecordStat("答对", record.correctCount, Modifier.weight(1f))
                         WordRecordStat("答错", record.wrongCount, Modifier.weight(1f))
                     }

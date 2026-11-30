@@ -1,5 +1,9 @@
 package com.example.cet6vocabulary.presentation.screens
 
+import android.Manifest
+import android.app.TimePickerDialog
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,10 +33,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,13 +50,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.cet6vocabulary.data.ai.AiAssistant
 import com.example.cet6vocabulary.data.ai.AiProvider
 import com.example.cet6vocabulary.data.ai.AiSettings
 import com.example.cet6vocabulary.data.repository.LearningDataJson
 import com.example.cet6vocabulary.data.repository.LearningDataRepository
 import com.example.cet6vocabulary.data.repository.LearningDataSnapshot
+import com.example.cet6vocabulary.data.settings.AppSettings
 import com.example.cet6vocabulary.data.settings.ThemeMode
+import com.example.cet6vocabulary.notification.StudyReminder
 import com.example.cet6vocabulary.ui.components.CET6SectionTitle
 import com.example.cet6vocabulary.ui.components.MaoDanCard
 import com.example.cet6vocabulary.ui.components.MaoDanPrimaryButton
@@ -67,6 +78,7 @@ fun SettingsScreen(
     learningData: LearningDataRepository,
     aiSettings: AiSettings,
     assistant: AiAssistant,
+    appSettings: AppSettings,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -173,6 +185,9 @@ fun SettingsScreen(
                 }
             }
 
+            CET6SectionTitle("学习目标")
+            LearningGoalSection(appSettings = appSettings)
+
             CET6SectionTitle("AI 助手")
             AiSection(aiSettings = aiSettings, assistant = assistant)
 
@@ -183,7 +198,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space12)
                 ) {
                     Text(
-                        "学习数据只保存在本机。导出会生成一份 JSON，包含学习记录、单词本与背诵 / 拼写进度，不包含词库本身。",
+                        "学习数据只保存在本机。导出会生成一份 JSON，包含学习记录、单词本、背诵 / 拼写进度与每日打卡，不包含词库本身。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -237,7 +252,7 @@ fun SettingsScreen(
                     AboutRow("网络", "仅 AI 助手调用模型时联网")
                     AboutRow("词库", "CET-6 高频词汇，随应用离线提供")
                     Text(
-                        "导出的 JSON 由你自行保存与分享；导入会覆盖本机现有的学习记录、单词本与进度。",
+                        "导出的 JSON 由你自行保存与分享；导入会覆盖本机现有的学习记录、单词本、AI 生词本、进度与打卡。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -253,7 +268,7 @@ fun SettingsScreen(
             onDismissRequest = { showClearDialog = false },
             title = { Text("清除学习数据") },
             text = {
-                Text("将删除全部学习记录、单词本与背诵 / 拼写进度。词库与外观设置不受影响，此操作无法撤销。")
+                Text("将删除全部学习记录、单词本、AI 生词本、背诵 / 拼写进度与每日打卡。词库与外观设置不受影响，此操作无法撤销。")
             },
             confirmButton = {
                 TextButton(
@@ -288,7 +303,9 @@ fun SettingsScreen(
                 Text(
                     "文件包含 ${snapshot.records.size} 条学习记录、" +
                         "${snapshot.wordBook.size} 个收藏、" +
-                        "${snapshot.studyProgress.size} 条进度。\n\n" +
+                        "${snapshot.aiWords.size} 个 AI 生词、" +
+                        "${snapshot.studyProgress.size} 条进度、" +
+                        "${snapshot.dailyActivity.size} 条打卡记录。\n\n" +
                         "导入会覆盖本机现有的同类数据。"
                 )
             },
@@ -301,7 +318,7 @@ fun SettingsScreen(
                             val result = runCatching { learningData.replaceAll(snapshot) }
                             busy = false
                             if (result.isSuccess) {
-                                report("已导入 ${snapshot.records.size} 条学习记录、${snapshot.wordBook.size} 个收藏")
+                                report("已导入 ${snapshot.records.size} 条学习记录、${snapshot.wordBook.size} 个收藏、${snapshot.aiWords.size} 个 AI 生词")
                             } else {
                                 report("导入失败：${result.exceptionOrNull()?.message ?: "未知错误"}", error = true)
                             }
@@ -317,6 +334,159 @@ fun SettingsScreen(
         )
     }
 }
+
+@Composable
+private fun LearningGoalSection(appSettings: AppSettings, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var goal by remember { mutableIntStateOf(appSettings.dailyGoal) }
+    var reminderEnabled by remember { mutableStateOf(appSettings.reminderEnabled) }
+    var hour by remember { mutableIntStateOf(appSettings.reminderHour) }
+    var minute by remember { mutableIntStateOf(appSettings.reminderMinute) }
+    var notice by remember { mutableStateOf("") }
+
+    fun updateGoal(next: Int) {
+        goal = next
+        appSettings.dailyGoal = next
+    }
+
+    fun enableReminder() {
+        appSettings.reminderEnabled = true
+        reminderEnabled = true
+        StudyReminder.ensureChannel(context)
+        StudyReminder.schedule(context, hour, minute)
+        notice = "已开启每日 ${formatReminder(hour, minute)} 提醒"
+    }
+
+    fun disableReminder() {
+        appSettings.reminderEnabled = false
+        reminderEnabled = false
+        StudyReminder.cancel(context)
+        notice = "已关闭每日提醒"
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enableReminder()
+        } else {
+            reminderEnabled = false
+            appSettings.reminderEnabled = false
+            notice = "没有通知权限，无法发送提醒；可以在系统设置里为本应用打开通知。"
+        }
+    }
+
+    MaoDanCard(modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(MaoDanCardContent),
+            verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space12)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("每日目标", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { updateGoal((goal - 5).coerceAtLeast(AppSettings.MIN_DAILY_GOAL)) },
+                        enabled = goal > AppSettings.MIN_DAILY_GOAL
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "减少每日目标")
+                    }
+                    Text(
+                        "$goal 词",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    IconButton(
+                        onClick = { updateGoal((goal + 5).coerceAtMost(AppSettings.MAX_DAILY_GOAL)) },
+                        enabled = goal < AppSettings.MAX_DAILY_GOAL
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "增加每日目标")
+                    }
+                }
+            }
+            Text(
+                "每天学习 $goal 个不同单词。背诵翻到的词和拼写判定的词都算，同一个词反复练不会重复计数。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("每日提醒", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (reminderEnabled) "每天 ${formatReminder(hour, minute)} 提醒完成当天目标"
+                        else "到点提醒你打开应用，完成当天目标",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(MaoDanDimens.space12))
+                Switch(
+                    checked = reminderEnabled,
+                    onCheckedChange = { checked ->
+                        if (!checked) {
+                            disableReminder()
+                        } else if (
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            enableReminder()
+                        } else {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+            }
+            if (reminderEnabled) {
+                MaoDanTextButton(
+                    text = "",
+                    onClick = {
+                        TimePickerDialog(
+                            context,
+                            { _, pickedHour, pickedMinute ->
+                                hour = pickedHour
+                                minute = pickedMinute
+                                appSettings.reminderHour = pickedHour
+                                appSettings.reminderMinute = pickedMinute
+                                StudyReminder.schedule(context, pickedHour, pickedMinute)
+                                notice = "提醒时间已改为 ${formatReminder(pickedHour, pickedMinute)}"
+                            },
+                            hour,
+                            minute,
+                            true
+                        ).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "提醒时间 ${formatReminder(hour, minute)} · 修改",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            if (notice.isNotBlank()) {
+                Text(
+                    notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+private fun formatReminder(hour: Int, minute: Int): String =
+    String.format(Locale.US, "%02d:%02d", hour, minute)
 
 @Composable
 private fun AiSection(
@@ -467,7 +637,7 @@ private fun SettingsHeader(onBack: () -> Unit, modifier: Modifier = Modifier) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("设置", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "外观、AI 助手、学习数据与关于",
+                "外观、学习目标、AI 助手、学习数据与关于",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

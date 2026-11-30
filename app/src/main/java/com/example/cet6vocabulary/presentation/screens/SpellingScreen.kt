@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,6 +49,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,13 +74,17 @@ import com.example.cet6vocabulary.data.repository.WordRepository
 import com.example.cet6vocabulary.ui.components.CET6EmptyState
 import com.example.cet6vocabulary.ui.components.CET6ErrorState
 import com.example.cet6vocabulary.ui.components.CET6LoadingState
+import com.example.cet6vocabulary.ui.components.LocalWordSpeaker
 import com.example.cet6vocabulary.ui.components.LucideNavigationIcons
 import com.example.cet6vocabulary.ui.components.LucideSpellingIcons
 import com.example.cet6vocabulary.ui.components.LucideWordIcons
 import com.example.cet6vocabulary.ui.components.MaoDanCard
 import com.example.cet6vocabulary.ui.components.MaoDanFeedbackBox
 import com.example.cet6vocabulary.ui.components.MaoDanFeedbackKind
+import com.example.cet6vocabulary.ui.components.MaoDanOutlinedCard
 import com.example.cet6vocabulary.ui.components.MaoDanPrimaryButton
+import com.example.cet6vocabulary.ui.components.WordSpeakerButton
+import com.example.cet6vocabulary.ui.components.WordSpeakerStatus
 import com.example.cet6vocabulary.ui.components.MaoDanSecondaryButton
 import com.example.cet6vocabulary.ui.components.rememberAnimatedProgress
 import com.example.cet6vocabulary.ui.theme.MaoDanDimens
@@ -93,6 +100,9 @@ import kotlinx.coroutines.sync.withLock
 private enum class SpellingMode { SEQUENTIAL, RANDOM }
 private enum class AnswerState { UNANSWERED, SUBMITTING, CORRECT, WRONG }
 
+/** 听写模式下每道题最多听几次（含进入题目时的自动播放）。 */
+private const val DICTATION_REPLAYS = 3
+
 /** Click-driven slide direction, deliberately decoupled from currentIndex. */
 private enum class SpellingTransitionDirection { NEXT, PREVIOUS }
 
@@ -104,6 +114,9 @@ fun SpellingScreen(
 ) {
     var state by remember { mutableStateOf<SpellingUiState>(SpellingUiState.Loading) }
     var mode by remember { mutableStateOf(SpellingMode.SEQUENTIAL) }
+    var dictation by rememberSaveable { mutableStateOf(false) }
+    var replaysLeft by rememberSaveable { mutableIntStateOf(DICTATION_REPLAYS) }
+    var voiceNotice by remember { mutableStateOf("") }
     var currentIndex by remember { mutableIntStateOf(0) }
     var randomWords by remember { mutableStateOf(emptyList<Word>()) }
     var userInput by remember { mutableStateOf("") }
@@ -112,6 +125,8 @@ fun SpellingScreen(
     var transitionDirection by remember { mutableStateOf(SpellingTransitionDirection.NEXT) }
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val speaker = LocalWordSpeaker.current
+    val voiceUnavailable = speaker?.status == WordSpeakerStatus.UNAVAILABLE
     val saveMutex = remember { Mutex() }
     val latestSnapshots = remember { mutableStateMapOf<String, StudyProgressEntity>() }
     var restored by remember { mutableStateOf(false) }
@@ -165,6 +180,13 @@ fun SpellingScreen(
     }
 
     LaunchedEffect(Unit) { loadWords() }
+    // 合成失败时 WordSpeaker 会把状态置为 UNAVAILABLE；听写不能继续，退回普通拼写并说明原因。
+    LaunchedEffect(speaker?.status) {
+        if (dictation && speaker?.status == WordSpeakerStatus.UNAVAILABLE) {
+            dictation = false
+            voiceNotice = "发音不可用，已退出听写模式。"
+        }
+    }
     val latestSnapshotState = rememberUpdatedState(latestSnapshots[progressKey(mode)])
     DisposableEffect(lifecycleOwner, restored) {
         val observer = LifecycleEventObserver { _, event ->
@@ -207,6 +229,20 @@ fun SpellingScreen(
             SpellingUiState.Error -> CET6ErrorState("词汇加载失败", Modifier.fillMaxSize().padding(padding), "重新加载", ::loadWords)
             is SpellingUiState.Success -> {
                 val words = if (mode == SpellingMode.RANDOM) randomWords else currentState.words
+                // 进入新题、切换顺序/随机或刚打开听写时自动播放一次；播放次数按题重置。
+                LaunchedEffect(dictation, currentIndex, mode) {
+                    replaysLeft = DICTATION_REPLAYS
+                    if (!dictation) return@LaunchedEffect
+                    val word = words.getOrNull(currentIndex) ?: return@LaunchedEffect
+                    if (speaker == null) return@LaunchedEffect
+                    if (speaker.speak(word.word)) {
+                        replaysLeft = DICTATION_REPLAYS - 1
+                        voiceNotice = ""
+                    } else {
+                        dictation = false
+                        voiceNotice = "当前设备没有可用的英文语音，无法使用听写。"
+                    }
+                }
                 if (words.isEmpty()) {
                     CET6EmptyState("暂无词汇", "当前模式没有可练习的词汇。", Modifier.fillMaxSize().padding(padding))
                 } else if (currentIndex >= words.size) {
@@ -221,10 +257,41 @@ fun SpellingScreen(
                         words = words,
                         index = currentIndex,
                         mode = mode,
+                        dictation = dictation,
+                        replaysLeft = replaysLeft,
+                        voiceAvailable = speaker != null && !voiceUnavailable,
+                        voiceNotice = voiceNotice,
                         input = userInput,
                         answer = answerState,
                         emptyInput = emptyInput,
                         transitionDirection = transitionDirection,
+                        onToggleDictation = { next ->
+                            when {
+                                !next -> {
+                                    dictation = false
+                                    voiceNotice = ""
+                                }
+                                speaker == null || voiceUnavailable -> {
+                                    dictation = false
+                                    voiceNotice = "当前设备没有可用的英文语音，无法使用听写。"
+                                }
+                                else -> {
+                                    dictation = true
+                                    voiceNotice = ""
+                                }
+                            }
+                        },
+                        onReplay = {
+                            val word = words.getOrNull(currentIndex)
+                            if (word != null && replaysLeft > 0) {
+                                if (speaker?.speak(word.word) == false) {
+                                    dictation = false
+                                    voiceNotice = "当前设备没有可用的英文语音，无法使用听写。"
+                                } else {
+                                    replaysLeft -= 1
+                                }
+                            }
+                        },
                         onInput = { userInput = it; emptyInput = false },
                         onCheck = {
                             val currentWord = words[currentIndex]
@@ -301,10 +368,16 @@ private fun SpellingContent(
     words: List<Word>,
     index: Int,
     mode: SpellingMode,
+    dictation: Boolean,
+    replaysLeft: Int,
+    voiceAvailable: Boolean,
+    voiceNotice: String,
     input: String,
     answer: AnswerState,
     emptyInput: Boolean,
     transitionDirection: SpellingTransitionDirection,
+    onToggleDictation: (Boolean) -> Unit,
+    onReplay: () -> Unit,
     onInput: (String) -> Unit,
     onCheck: () -> Unit,
     onRetry: () -> Unit,
@@ -324,10 +397,23 @@ private fun SpellingContent(
         verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space16)
     ) {
         Spacer(Modifier.height(MaoDanDimens.space8))
-        SpellingHeader()
+        SpellingHeader(dictation = dictation)
         SpellingProgress(currentIndex = index, totalWords = words.size)
         SpellingModeToggle(mode = mode, onModeChange = onMode)
-        SpellingPromptCard(word = word, transitionDirection = transitionDirection)
+        SpellingDictationToggle(
+            checked = dictation,
+            enabled = voiceAvailable,
+            notice = voiceNotice,
+            onCheckedChange = onToggleDictation
+        )
+        SpellingPromptCard(
+            word = word,
+            transitionDirection = transitionDirection,
+            dictation = dictation,
+            revealed = answer != AnswerState.UNANSWERED,
+            replaysLeft = replaysLeft,
+            onReplay = onReplay
+        )
         SpellingAnswerInput(
             input = input,
             enabled = !submissionLocked,
@@ -353,7 +439,7 @@ private fun SpellingContent(
 }
 
 @Composable
-private fun SpellingHeader(modifier: Modifier = Modifier) {
+private fun SpellingHeader(modifier: Modifier = Modifier, dictation: Boolean = false) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space4)
@@ -364,7 +450,7 @@ private fun SpellingHeader(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            "根据提示拼写单词",
+            if (dictation) "听发音拼写单词" else "根据提示拼写单词",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -439,11 +525,69 @@ private fun SpellingModeToggle(
 }
 
 @Composable
+private fun SpellingDictationToggle(
+    checked: Boolean,
+    enabled: Boolean,
+    notice: String,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    MaoDanOutlinedCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MaoDanDimens.space20, vertical = MaoDanDimens.space12),
+            verticalArrangement = Arrangement.spacedBy(MaoDanDimens.space4)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        "听音拼写",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        if (enabled) "隐藏音标与释义，每题最多听 $DICTATION_REPLAYS 次"
+                        else "当前设备没有可用的英文语音",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(MaoDanDimens.space12))
+                Switch(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                    enabled = enabled
+                )
+            }
+            if (notice.isNotBlank()) {
+                Text(
+                    notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SpellingPromptCard(
     word: Word,
     transitionDirection: SpellingTransitionDirection,
+    dictation: Boolean,
+    revealed: Boolean,
+    replaysLeft: Int,
+    onReplay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val listening = dictation && !revealed
     val reduceMotion = LocalReduceMotion.current
     val directionSign = if (transitionDirection == SpellingTransitionDirection.NEXT) 1 else -1
     val slideDistancePx = with(LocalDensity.current) { MaoDanMotion.WordSwitchOffset.roundToPx() }
@@ -472,7 +616,7 @@ private fun SpellingPromptCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "请拼写这个单词",
+                        if (listening) "听写 · 听发音写单词" else "请拼写这个单词",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -482,40 +626,62 @@ private fun SpellingPromptCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                if (targetWord.phonetic.isNotBlank()) {
+                if (listening) {
+                    Spacer(Modifier.height(MaoDanDimens.space8))
+                    FilledTonalIconButton(
+                        onClick = onReplay,
+                        enabled = replaysLeft > 0,
+                        modifier = Modifier.size(72.dp)
+                    ) {
+                        Icon(
+                            imageVector = LucideWordIcons.Volume2,
+                            contentDescription = "播放单词发音",
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                     Text(
-                        targetWord.phonetic,
-                        style = MaoDanTypography.promptDisplay,
+                        if (replaysLeft > 0) "再听一次 · 还剩 $replaysLeft 次"
+                        else "本题的播放次数已用完",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(MaoDanDimens.space8))
+                } else {
+                    if (targetWord.phonetic.isNotBlank()) {
+                        Text(
+                            targetWord.phonetic,
+                            style = MaoDanTypography.promptDisplay,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    if (targetWord.partOfSpeech.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(MaoDanShapes.pill)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = MaoDanDimens.space12, vertical = MaoDanDimens.space4)
+                        ) {
+                            Text(
+                                targetWord.partOfSpeech,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    )
+                    Text(
+                        targetWord.meaning,
+                        style = MaoDanTypography.meaning,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center
                     )
                 }
-                if (targetWord.partOfSpeech.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(MaoDanShapes.pill)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = MaoDanDimens.space12, vertical = MaoDanDimens.space4)
-                    ) {
-                        Text(
-                            targetWord.partOfSpeech,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                )
-                Text(
-                    targetWord.meaning,
-                    style = MaoDanTypography.meaning,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
             }
         }
     }
@@ -711,7 +877,8 @@ private fun SpellingResultCard(
                 label = "标准答案",
                 value = answer,
                 valueColor = MaterialTheme.colorScheme.onSurface,
-                strikethrough = false
+                strikethrough = false,
+                trailing = { WordSpeakerButton(answer) }
             )
         }
     }
@@ -723,7 +890,8 @@ private fun SpellingResultRow(
     value: String,
     valueColor: Color,
     strikethrough: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -743,6 +911,7 @@ private fun SpellingResultRow(
             textAlign = TextAlign.End,
             textDecoration = if (strikethrough) TextDecoration.LineThrough else null
         )
+        trailing?.invoke()
     }
 }
 
@@ -873,10 +1042,43 @@ private fun SpellingPreview() {
         words = listOf(Word(128, "abandon", "/əˈbændən/", "v.", "放弃；遗弃")),
         index = 0,
         mode = SpellingMode.SEQUENTIAL,
+        dictation = false,
+        replaysLeft = DICTATION_REPLAYS,
+        voiceAvailable = true,
+        voiceNotice = "",
         input = "aband",
         answer = AnswerState.UNANSWERED,
         emptyInput = false,
         transitionDirection = SpellingTransitionDirection.NEXT,
+        onToggleDictation = {},
+        onReplay = {},
+        onInput = {},
+        onCheck = {},
+        onRetry = {},
+        onMode = {},
+        onPrevious = {},
+        onNext = {},
+        padding = PaddingValues()
+    )
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 760)
+@Composable
+private fun SpellingDictationPreview() {
+    SpellingContent(
+        words = listOf(Word(128, "abandon", "/əˈbændən/", "v.", "放弃；遗弃")),
+        index = 0,
+        mode = SpellingMode.SEQUENTIAL,
+        dictation = true,
+        replaysLeft = 2,
+        voiceAvailable = true,
+        voiceNotice = "",
+        input = "",
+        answer = AnswerState.UNANSWERED,
+        emptyInput = false,
+        transitionDirection = SpellingTransitionDirection.NEXT,
+        onToggleDictation = {},
+        onReplay = {},
         onInput = {},
         onCheck = {},
         onRetry = {},
